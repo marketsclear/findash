@@ -16,7 +16,8 @@ import { info, type SpotMeta } from "./hyperliquid";
  * reserve yield on USDC held on Hyperliquid to the fund, accrued over 30 days and paid about eight
  * days later). Payments arrive through a protocol address (0x5000...0000) that forwards them to the
  * fund at 00:00 UTC; the first, 14,580,774.69 USDC, landed on 4 Oct 2026 and was spent on HYPE over
- * 4-5 Oct. The collector records these payments from the fund's ledger, and `splitBuybacks` divides
+ * 4-5 Oct (then 15.92M on 3 Nov and 14.91M on 3 Dec, each spent the same day). The collector records
+ * these payments from the fund's ledger, and `splitBuybacks` divides
  * each day's buybacks into "trading fees" and "stablecoin reserve yield" (see its comment). Totals are
  * unaffected by the split.
  *
@@ -167,30 +168,60 @@ export async function collectHlRevenue(existing: HlRevenueStore | null, log: (ms
 
 /**
  * Split daily buybacks into a fee-funded and a yield-funded part. A payment lands at 00:00 UTC and the
- * fund spends it over the following day or two on top of its usual fee-funded buying, so each payment
- * is attributed to its "spending window": the receipt day plus the following days (at most five) while
- * buybacks stay above 1.5x the fund's typical pace (median of the prior 14 days), in proportion to each
- * day's buybacks. The yield part never exceeds the day's buybacks, so fees = buybacks - yield >= 0 and
- * the two parts always sum to the total. First payment (14.58M, 4 Oct 2026): window 4-5 Oct, buybacks
- * 8.18M + 9.12M, so 6.89M + 7.69M attributed to yield and 1.29M + 1.43M to fees.
+ * fund spends it within a day or two on top of its usual buying, which is funded by fees and therefore
+ * scales with volume. A day's fee-funded part is taken to be volume x the fund's typical pace (median
+ * buybacks / volume over the 14 days before the payment), and the payment is attributed to the excess
+ * over that, day by day from the receipt day (at most six days, stopping at the first later day
+ * without excess). Whatever the excess does not absorb goes to the same days in proportion to the rest
+ * of their buybacks. The yield part never exceeds a day's buybacks, so the two parts always sum to the
+ * total. Where a day has no volume figure, the fund's median USD pace is the baseline instead.
+ *
+ * Checked on the first three payments (4 Oct, 3 Nov, 3 Dec 2026): the fee part stays at 1.5-2.7 bps
+ * of volume on every day around them, the fund's normal range. The rule used until 15 Dec 2026 spread
+ * a payment in proportion to buybacks over the days running above 1.5x the usual pace; that put fees
+ * at 6.7 bps on 3 Nov and 0.5-0.6 bps on the two days after, because volume was high on those days.
+ * First payment: 14.58M on 4 Oct 2026, buybacks 8.18M + 9.12M on 4-5 Oct, yield 7.41M + 7.17M.
  */
-export function splitBuybacks(days: Record<Day, number>, payments: YieldPayment[]): { fees: Record<Day, number>; yield: Record<Day, number> } {
+export function splitBuybacks(
+  days: Record<Day, number>,
+  payments: YieldPayment[],
+  volume: Record<Day, number> = {},
+): { fees: Record<Day, number>; yield: Record<Day, number> } {
   const sorted = Object.keys(days).sort();
   const yieldByDay: Record<Day, number> = {};
   for (const d of sorted) yieldByDay[d] = 0;
-  for (const p of payments) {
+  const median = (xs: number[]) => {
+    const s = [...xs].sort((a, b) => a - b);
+    return s.length ? s[Math.floor(s.length / 2)] : 0;
+  };
+  const feePart = (d: Day) => days[d] - yieldByDay[d];
+  for (const p of [...payments].sort((a, b) => a.time.localeCompare(b.time))) {
     const idx = sorted.indexOf(p.day);
     if (idx < 0) continue; // payment outside the collected series
-    const prior = sorted.slice(Math.max(0, idx - 14), idx).map((d) => days[d]).sort((a, b) => a - b);
-    const typical = prior.length ? prior[Math.floor(prior.length / 2)] : 0;
-    const window: Day[] = [p.day];
-    for (let i = idx + 1; i < sorted.length && i <= idx + 5; i++) {
-      if (days[sorted[i]] > 1.5 * typical) window.push(sorted[i]);
-      else break;
+    const prior = sorted.slice(Math.max(0, idx - 14), idx);
+    const rates = prior.filter((d) => volume[d] > 0).map((d) => feePart(d) / volume[d]);
+    const rate = rates.length >= 5 ? median(rates) : null;
+    const typicalUsd = median(prior.map(feePart));
+    const baseline = (d: Day) => (rate !== null && volume[d] > 0 ? volume[d] * rate : typicalUsd);
+    let remaining = p.amount;
+    const spentOn: Day[] = [];
+    for (let i = idx; i < sorted.length && i <= idx + 5 && remaining > 0; i++) {
+      const d = sorted[i];
+      const take = Math.min(remaining, Math.max(0, feePart(d) - baseline(d)));
+      if (take > 0) {
+        yieldByDay[d] += take;
+        remaining -= take;
+        spentOn.push(d);
+      } else if (i > idx) break;
     }
-    const spent = window.reduce((s, d) => s + days[d], 0);
-    const allocate = Math.min(p.amount, spent);
-    if (spent > 0) for (const d of window) yieldByDay[d] += allocate * (days[d] / spent);
+    if (remaining > 0) {
+      // The baseline was too high for these days: the rest goes to them in proportion to what is left.
+      const pool = spentOn.length ? spentOn : [sorted[idx]];
+      const left = pool.map(feePart);
+      const total = left.reduce((x, y) => x + y, 0);
+      const give = Math.min(remaining, total);
+      if (total > 0) pool.forEach((d, k) => (yieldByDay[d] += give * (left[k] / total)));
+    }
   }
   const fees: Record<Day, number> = {};
   for (const d of sorted) {
@@ -200,8 +231,11 @@ export function splitBuybacks(days: Record<Day, number>, payments: YieldPayment[
   return { fees, yield: yieldByDay };
 }
 
-/** Buyback series for display: the seed for days before the first collected day, then collected data, with parts. */
-export function hlRevenueSeries(store: HlRevenueStore | null): {
+/**
+ * Buyback series for display: the seed for days before the first collected day, then collected data,
+ * with parts. `volume` is Hyperliquid's daily volume, used to tell fee-funded buying from yield spending.
+ */
+export function hlRevenueSeries(store: HlRevenueStore | null, volume: Record<Day, number> = {}): {
   days: Record<Day, number>;
   parts: { fees: Record<Day, number>; yield: Record<Day, number> };
   seededThrough: Day | null;
@@ -218,6 +252,6 @@ export function hlRevenueSeries(store: HlRevenueStore | null): {
     }
   }
   Object.assign(days, store.days);
-  const parts = splitBuybacks(days, store.yieldPayments ?? []);
+  const parts = splitBuybacks(days, store.yieldPayments ?? [], volume);
   return { days, parts, seededThrough, yieldPayments: store.yieldPayments ?? [] };
 }

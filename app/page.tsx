@@ -158,15 +158,17 @@ export default async function Page() {
           {data.hlYieldPayments.length
             ? `; ${data.hlYieldPayments.length === 1 ? "first" : "latest"} payment ${fmtUsd(data.hlYieldPayments[data.hlYieldPayments.length - 1].amount)} on ${fmtDay(data.hlYieldPayments[data.hlYieldPayments.length - 1].day, { year: true })}`
             : ""}
-          . Each payment is attributed to the days the fund spends it, in proportion to that day&apos;s buybacks, so the parts always sum to the total. HYPE burned
+          . Each payment is attributed to the days the fund spends it: the part of a day&apos;s buybacks above the fund&apos;s usual fee-funded pace for that
+          day&apos;s volume, so the parts always sum to the total. HYPE burned
           in deployment auctions and as HyperEVM fees is not included (about 0.4% of revenue over the last 30 days, 1.8% over the last year)
           {data.hlRevenueSeededThrough
             ? `; up to ${fmtDay(data.hlRevenueSeededThrough, { year: true })} from a one-time copy of the buyback series on Hyperliquid's stats site, which matches the fund's fills to the dollar`
             : ""}
           . Lighter = maker, taker, transfer and withdrawal fees, from Lighter&apos;s metrics API (liquidation fees go to the LLP insurance fund and are excluded),
-          shown as the main exchange and the Robinhood deployment. Lighter reports the Robinhood fees in full, as here, but splits them 50/50 with Robinhood and has
-          not used them for LIT buybacks so far. Lighter&apos;s USDC reserve-yield agreement with Circle (Feb 2026) is not included: it is not routed to the protocol
-          (monthly buybacks equal main-exchange fees within 1%) and its amount is undisclosed. Window totals, the Lighter share and the LIT fair value all use the
+          shown as the main exchange and the Robinhood deployment. Lighter reports the Robinhood fees in full, as here, but splits them 50/50 with Robinhood. Its half has funded LIT buybacks since October 2026, in lump
+          sums after settlement (read off Lighter&apos;s buyback counter: $1.1M above main-exchange fees in October, $2.2M above on 4-8 Dec), so trailing buyback
+          figures jump when a lump lands. Lighter&apos;s USDC reserve-yield agreement with Circle (Feb 2026) is not included: it is not routed to the protocol
+          (buybacks equal main-exchange fees plus Lighter&apos;s half of the Robinhood fees within 1%) and its amount is undisclosed. Window totals, the Lighter share and the LIT fair value all use the
           totals.
         </p>
         <p>

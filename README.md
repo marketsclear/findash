@@ -128,9 +128,11 @@ unchanged since launch despite two burns, HYPE total 955M and circulating 222M a
 
 **Revenue parts (11 Oct 2026).** Every total is also shown as parts in the exchange cards, per
 window, with each part's share. Hyperliquid revenue = trading fees + stablecoin reserve yield (AQAv2
-payments, read from the Assistance Fund's ledger and attributed to the days the fund spends them, see
-`splitBuybacks`). Lighter revenue = main exchange + Robinhood deployment (fees Lighter reports in full
-but splits 50/50 with Robinhood; not used for buybacks as of Oct 2026). Lighter's Circle USDC
+payments, read from the Assistance Fund's ledger, which must be paged: one response holds 2,000
+entries. Each is attributed to the days the fund spends it, i.e. to buybacks above the fund's usual
+pace for that day's volume, see `splitBuybacks`). Lighter revenue = main exchange + Robinhood
+deployment (fees Lighter reports in full but splits 50/50 with Robinhood; its half has funded buybacks
+in lump sums since Oct 2026). Lighter's Circle USDC
 yield-share (Feb 2026) is excluded: not routed to the protocol, amount undisclosed. All ratios and the
 fair value use the totals.
 

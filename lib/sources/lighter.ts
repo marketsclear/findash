@@ -11,10 +11,14 @@ import { fetchJson, RateLimiter, sleep } from "../http";
  *  - revenue: maker + taker + transfer + withdrawal fees on both deployments, i.e. fees the protocol
  *    keeps, also stored per deployment. Liquidation fees go to the LLP insurance fund and are stored
  *    separately, not as revenue. Lighter's own monthly updates report the Robinhood deployment's fees in
- *    full although they are split 50/50 with Robinhood and (as of Oct 2026) not used for LIT buybacks;
- *    the dashboard follows Lighter's reporting and shows the two deployments as parts. Lighter's USDC
- *    reserve-yield agreement with Circle (Feb 2026) is not included: it is not routed to the protocol
- *    (monthly buybacks equal main-exchange fees within 1%) and its amount is undisclosed.
+ *    full although they are split 50/50 with Robinhood; the dashboard follows Lighter's reporting and
+ *    shows the two deployments as parts. Lighter's half funds LIT buybacks in lump sums after
+ *    settlement (read off the buyback counter, checked 15 Dec 2026): through September buybacks equalled
+ *    main-exchange fees; in October they ran $1.08M above them (the third-quarter half, $1.11M) and on
+ *    4-8 Dec $2.2M above (the October and November half, $2.08M). Lighter's USDC reserve-yield agreement
+ *    with Circle (Feb 2026) is not included: it is not routed to the protocol (since October buybacks
+ *    equal main-exchange fees plus Lighter's half of the Robinhood fees within 1%) and its amount is
+ *    undisclosed.
  * Every run rewrites the whole history, so there is no backfill state to manage.
  *
  * The API never serves the day in progress: a day's point appears only after the day has closed.

@@ -340,7 +340,10 @@ export async function getDashboardData(): Promise<DashboardData> {
     readStore<EtfStore>("etf-eth"),
     readStore<SupplyStore>("supply"),
   ]);
-  const hlRevenue = hlRevenueSeries(hlRev);
+  // Hyperliquid's daily volume tells fee-funded buybacks (which scale with it) from reserve-yield spending.
+  const hlVolume: Record<Day, number> = {};
+  for (const [day, v] of Object.entries(hl?.days ?? {})) hlVolume[day] = (v.perps ?? 0) + (v.hip3 ?? 0) + (v.spot ?? 0);
+  const hlRevenue = hlRevenueSeries(hlRev, hlVolume);
 
   const newest = Math.max(...[hl, lighter, hlRev].map((s) => (s ? Date.parse(s.updatedAt) : 0)));
   if (refreshMode() === "inprocess" && process.env.FINDASH_AUTO_REFRESH !== "0" && Date.now() - newest > STALE_MS && !getRefreshState().running) {
