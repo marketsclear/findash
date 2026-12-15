@@ -1,0 +1,154 @@
+name: Nightly timer
+
+# Starts "Collect market data" 20 seconds after every 00:00 UTC, so the day that just closed is on the
+# page about ten minutes later. GitHub's own schedule trigger cannot do that: it starts runs up to 90
+# minutes late and drops most of them (one or two runs a day in Dec 2026).
+#
+# One run of this workflow is one armed timer. `plan` splits the time left into the wait timers of the
+# wait-<minutes> environments (deployment protection rule "wait timer": a job starts that many minutes
+# after it becomes ready, and waiting occupies no runner). The gated jobs run one after another, then
+# `fire` sleeps the last few minutes and dispatches the collector. The collector's last job arms the
+# next timer, so the loop sustains itself, and any collector run re-arms it should it ever stop.
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: "UTC time to fire at (ISO 8601). Default: 20 seconds after the next 00:00 UTC."
+        required: false
+        type: string
+
+# One armed timer at a time: arming again replaces the pending one.
+concurrency:
+  group: nightly-timer
+  cancel-in-progress: true
+
+permissions: {}
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      target: ${{ steps.plan.outputs.target }}
+      w720: ${{ steps.plan.outputs.w720 }}
+      w360: ${{ steps.plan.outputs.w360 }}
+      w180: ${{ steps.plan.outputs.w180 }}
+      w90: ${{ steps.plan.outputs.w90 }}
+      w45: ${{ steps.plan.outputs.w45 }}
+      w20: ${{ steps.plan.outputs.w20 }}
+      w10: ${{ steps.plan.outputs.w10 }}
+    steps:
+      - id: plan
+        env:
+          TARGET: ${{ inputs.target }}
+        run: |
+          now=$(date -u +%s)
+          if [ -n "$TARGET" ]; then target=$(date -u -d "$TARGET" +%s); else target=$(( (now / 86400 + 1) * 86400 + 20 )); fi
+          echo "target=$target" >> "$GITHUB_OUTPUT"
+          # Keep 5 minutes back for the gated jobs' own start-up; `fire` sleeps whatever is left.
+          left=$(( (target - now) / 60 - 5 ))
+          used=""
+          for m in 720 360 180 90 45 20 10; do
+            if [ "$left" -ge "$m" ]; then
+              echo "w$m=true" >> "$GITHUB_OUTPUT"
+              left=$(( left - m ))
+              used="$used $m"
+            else
+              echo "w$m=false" >> "$GITHUB_OUTPUT"
+            fi
+          done
+          echo "Fires at $(date -u -d "@$target" +%Y-%m-%dT%H:%M:%SZ). Wait timers used (minutes):${used:- none}." | tee -a "$GITHUB_STEP_SUMMARY"
+
+  w720:
+    needs: plan
+    if: ${{ needs.plan.outputs.w720 == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: wait-720
+    steps:
+      - run: echo "12 hours waited"
+
+  w360:
+    needs: [plan, w720]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.w360 == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: wait-360
+    steps:
+      - run: echo "6 hours waited"
+
+  w180:
+    needs: [plan, w360]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.w180 == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: wait-180
+    steps:
+      - run: echo "3 hours waited"
+
+  w90:
+    needs: [plan, w180]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.w90 == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: wait-90
+    steps:
+      - run: echo "90 minutes waited"
+
+  w45:
+    needs: [plan, w90]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.w45 == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: wait-45
+    steps:
+      - run: echo "45 minutes waited"
+
+  w20:
+    needs: [plan, w45]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.w20 == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: wait-20
+    steps:
+      - run: echo "20 minutes waited"
+
+  w10:
+    needs: [plan, w20]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.w10 == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: wait-10
+    steps:
+      - run: echo "10 minutes waited"
+
+  fire:
+    needs: [plan, w720, w360, w180, w90, w45, w20, w10]
+    if: ${{ !cancelled() && needs.plan.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      actions: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET: ${{ needs.plan.outputs.target }}
+          CUSTOM: ${{ inputs.target }}
+        run: |
+          left=$(( TARGET - $(date -u +%s) ))
+          if [ "$left" -gt 2700 ]; then
+            # A timer ended early or a gated job failed: plan again rather than hold a runner for hours.
+            echo "::warning::$(( left / 60 )) minutes still to go; arming a fresh timer"
+            if [ -n "$CUSTOM" ]; then
+              gh workflow run nightly-timer.yml -R "$GITHUB_REPOSITORY" --ref "$GITHUB_REF_NAME" -f target="$CUSTOM"
+            else
+              gh workflow run nightly-timer.yml -R "$GITHUB_REPOSITORY" --ref "$GITHUB_REF_NAME"
+            fi
+            exit 0
+          fi
+          if [ "$left" -gt 0 ]; then
+            echo "Sleeping ${left}s until the target."
+            sleep "$left"
+          fi
+          gh workflow run collect.yml -R "$GITHUB_REPOSITORY" --ref "$GITHUB_REF_NAME"
+          echo "Collector dispatched at $(date -u +%H:%M:%S) UTC." | tee -a "$GITHUB_STEP_SUMMARY"

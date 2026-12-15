@@ -2,8 +2,9 @@ name: Collect market data
 
 # The run that matters is the first one after 00:00 UTC: it closes the previous day, and the page only
 # shows a day once a collection has run after it closed. GitHub starts scheduled workflows hours late and
-# drops most of them (this one ran every 6-12 hours in Nov 2026 instead of every 2), so that run is
-# dispatched by Vercel Cron through /api/cron/collect (see vercel.json). The schedule stays as a fallback.
+# drops most of them (one or two runs a day in Dec 2026 instead of twelve), so that run is dispatched by
+# nightly-timer.yml 20 seconds after 00:00 UTC; the last job below arms that timer. The schedule stays as
+# a fallback, and /api/cron/collect (vercel.json) is an optional second trigger that needs two secrets.
 on:
   schedule:
     - cron: "23 */2 * * *" # every 2 hours on paper; each run takes ~9 minutes because of exchange rate limits
@@ -40,3 +41,24 @@ jobs:
         run: pnpm collect dex --await-close
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
+
+  # Arms the timer that starts the next run just after 00:00 UTC (nightly-timer.yml), unless one is
+  # already pending. Runs after every collection, failed ones included, so the loop restarts itself.
+  arm-nightly-timer:
+    needs: collect
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          pending=$(gh run list -R "$GITHUB_REPOSITORY" --workflow nightly-timer.yml --limit 30 --json status --jq '[.[] | select(.status != "completed")] | length')
+          if [ "$pending" -gt 0 ]; then
+            echo "A nightly timer is already armed."
+          else
+            gh workflow run nightly-timer.yml -R "$GITHUB_REPOSITORY" --ref main
+            echo "Nightly timer armed for the next 00:00 UTC."
+          fi
