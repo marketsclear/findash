@@ -52,7 +52,8 @@ export interface HlRevenueStore {
 }
 
 interface Fill { coin: string; px: string; sz: string; side: "B" | "A"; time: number; tid: number; hash: string }
-interface Ledger { time: number; delta: { type: string; user?: string; destination?: string; token?: string; amount?: string } }
+interface Ledger { time: number; hash?: string; delta: { type: string; user?: string; destination?: string; token?: string; amount?: string } }
+const LEDGER_PAGE = 2000; // entries per response, oldest first
 
 async function fills(startMs: number, endMs: number): Promise<Fill[]> {
   await limiter.take(20);
@@ -105,8 +106,30 @@ export async function assistanceFundBuybacks(startDay: Day): Promise<{ byDay: Re
 
 /** Reserve-yield payments routed to the fund since `startDay`, from the fund's own ledger. */
 export async function yieldPaymentsSince(startDay: Day): Promise<YieldPayment[]> {
-  await limiter.take(20);
-  const entries = await info<Ledger[]>({ type: "userNonFundingLedgerUpdates", user: ASSISTANCE_FUND, startTime: dayToMs(startDay), endTime: Date.now() });
+  // The API returns the oldest 2,000 entries of the range and nothing tells you it stopped there. The
+  // fund's ledger is busy (about 65 entries a day in Nov 2026, mostly small token sweeps), so a 45-day
+  // range no longer fits one response: the payment of 3 Dec 2026 was missed that way until 15 Dec. Page
+  // forward from the last entry's time until a short page.
+  const end = Date.now();
+  const seen = new Set<string>();
+  const entries: Ledger[] = [];
+  let from = dayToMs(startDay);
+  for (let page = 0; ; page++) {
+    if (page >= 100) throw new Error("Assistance Fund ledger: more than 100 pages, giving up");
+    await limiter.take(20);
+    const chunk = await info<Ledger[]>({ type: "userNonFundingLedgerUpdates", user: ASSISTANCE_FUND, startTime: from, endTime: end });
+    for (const e of chunk) {
+      const key = `${e.time}:${e.hash ?? ""}:${JSON.stringify(e.delta)}`;
+      if (!seen.has(key)) {
+        seen.add(key);
+        entries.push(e);
+      }
+    }
+    if (chunk.length < LEDGER_PAGE) break;
+    // Re-read the last millisecond (entries can share one); step past it if the whole page did.
+    const newest = Math.max(...chunk.map((e) => e.time));
+    from = newest > from ? newest : newest + 1;
+  }
   return entries
     .filter(
       (e) =>
